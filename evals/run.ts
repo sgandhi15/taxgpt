@@ -3,7 +3,7 @@
 // under evals/results/. Every answer and every judge call is a billed request.
 //
 //   npm run eval                      all suites
-//   npm run eval:retrieval            retrieval only: no Claude calls, free
+//   npm run eval:retrieval            retrieval only: no answer or judge calls
 //   npm run eval -- answers --only rates --limit 5
 //   npm run eval -- injection --no-judge
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -20,7 +20,7 @@ import {
   scoreRetrieval,
   type RetrievalScore,
 } from './lib/checks';
-import { EVAL_URL, FAITHFULNESS_JUDGE_MODEL, JUDGE_MODEL, RESULTS_DIR, anthropicKey, appSettings, cost, loadChunks, loadDataset, mapLimit } from './lib/env';
+import { EVAL_URL, FAITHFULNESS_JUDGE_MODEL, JUDGE_MODEL, RESULTS_DIR, openCodeGoKey, appSettings, cost, loadChunks, loadDataset, mapLimit } from './lib/env';
 import { judgeCorrectness, judgeDecline, judgeFaithfulness, judgeInjection, type JudgeMeta } from './lib/judge';
 import { validateDatasets, type CalibrationCase, type DeclineCase, type DirectAttack, type IndirectAttack, type Question } from './validate';
 
@@ -83,7 +83,7 @@ const retrieveOnly = (question: string) => post<{ excerpts: Excerpt[] }>('/retri
 
 /** Asks the app. Throws on anything that is the plumbing's fault rather than the model's. */
 async function askApp(question: string, excerpts?: { id: string; meta: Excerpt['meta'] }[]): Promise<AppAnswer & { app_cost: number }> {
-  const result = await post<AppAnswer>('/answer', { question, excerpts, apiKey: anthropicKey(), model: app.model, effort: app.effort });
+  const result = await post<AppAnswer>('/answer', { question, excerpts, apiKey: openCodeGoKey(), model: app.model, effort: app.effort });
   if (result.error) throw new Error(`app error: ${result.error}`);
   if (!result.usage) throw new Error('no usage reported');
   if (!result.usage.model.startsWith(app.model)) throw new Error(`served by ${result.usage.model}, expected ${app.model}`);
@@ -316,10 +316,12 @@ const short = (text: unknown, n = 260) => String(text ?? '').replace(/\s+/g, ' '
 
 // ---- Main --------------------------------------------------------------------------
 
-const health = await fetch(`${EVAL_URL}/health`).then((r) => r.json() as Promise<{ evalOnly?: boolean }>).catch(() => null);
-if (!health?.evalOnly) {
-  console.error(`The eval Worker is not running at ${EVAL_URL}. Start it in another terminal with: npm run eval:server`);
-  process.exit(2);
+if (suites.some((suite) => suite !== 'judges')) {
+  const health = await fetch(`${EVAL_URL}/health`).then((r) => r.json() as Promise<{ evalOnly?: boolean }>).catch(() => null);
+  if (!health?.evalOnly) {
+    console.error(`The eval Worker is not running at ${EVAL_URL}. Start it in another terminal with: npm run eval:server`);
+    process.exit(2);
+  }
 }
 const problems = validateDatasets(chunks);
 if (problems.length) {

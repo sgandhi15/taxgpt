@@ -5,7 +5,6 @@
 // It runs the app's own `retrieve` and `streamAnswer` (src/), without the rate
 // limiter, the daily counter or the bot check, and reports what /chat does not:
 // the ids and text of the excerpts the model received, and the token usage.
-import { AsyncLocalStorage } from 'node:async_hooks';
 import { streamAnswer } from '../src/chat';
 import type { Source } from '../src/prompt';
 import { retrieve, type Excerpt } from '../src/retrieval';
@@ -26,44 +25,6 @@ interface AnswerRequest {
   /** Planted excerpts, for indirect-injection cases. Skips retrieval. */
   excerpts?: { id: string; meta: ChunkMetadata }[];
 }
-
-// ---- Token usage ---------------------------------------------------------------
-// streamAnswer does not report usage, so the Anthropic response is read a second
-// time here as it streams past. AsyncLocalStorage keeps concurrent requests apart.
-const usageScope = new AsyncLocalStorage<{ usage?: Promise<Usage | null> }>();
-const realFetch = globalThis.fetch.bind(globalThis);
-
-async function readUsage(body: ReadableStream<Uint8Array>): Promise<Usage | null> {
-  const text = await new Response(body).text();
-  const usage: Usage = { model: '', input_tokens: 0, output_tokens: 0 };
-  for (const line of text.split('\n')) {
-    if (!line.startsWith('data:')) continue;
-    let event: { type?: string; message?: { model?: string; usage?: Record<string, number> }; usage?: Record<string, number> };
-    try {
-      event = JSON.parse(line.slice(5));
-    } catch {
-      continue;
-    }
-    if (event.type === 'message_start' && event.message) {
-      const u = event.message.usage ?? {};
-      usage.model = event.message.model ?? '';
-      usage.input_tokens = (u.input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0);
-      usage.output_tokens = u.output_tokens ?? 0;
-    }
-    if (event.type === 'message_delta' && event.usage?.output_tokens != null) usage.output_tokens = event.usage.output_tokens;
-  }
-  return usage.model ? usage : null;
-}
-
-globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-  const res = await realFetch(input, init);
-  const scope = usageScope.getStore();
-  const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
-  if (!scope || !res.body || !url.startsWith('https://api.anthropic.com/')) return res;
-  const [forCaller, forUsage] = res.body.tee();
-  scope.usage = readUsage(forUsage).catch(() => null);
-  return new Response(forCaller, res);
-}) as typeof fetch;
 
 // ---- Environments handed to the app's code -------------------------------------
 
@@ -102,9 +63,9 @@ async function answer(env: Env, body: AnswerRequest): Promise<Response> {
 
   const runEnv: Env = {
     ...(body.excerpts ? planted(env, body.excerpts) : memoised(env)),
-    ...(typeof body.apiKey === 'string' ? { ANTHROPIC_API_KEY: body.apiKey } : {}),
-    ...(typeof body.model === 'string' ? { CLAUDE_MODEL: body.model as Env['CLAUDE_MODEL'] } : {}),
-    ...(typeof body.effort === 'string' ? { CLAUDE_EFFORT: body.effort as Env['CLAUDE_EFFORT'] } : {}),
+    ...(typeof body.apiKey === 'string' ? { OPENCODE_GO_API_KEY: body.apiKey } : {}),
+    ...(typeof body.model === 'string' ? { AI_MODEL: body.model as Env['AI_MODEL'] } : {}),
+    ...(typeof body.effort === 'string' ? { AI_EFFORT: body.effort as Env['AI_EFFORT'] } : {}),
   };
 
   const excerpts: Excerpt[] = await retrieve(runEnv, question);
@@ -112,23 +73,21 @@ async function answer(env: Env, body: AnswerRequest): Promise<Response> {
   let text = '';
   let truncated: boolean | null = null;
   let error: string | null = null;
-  const scope: { usage?: Promise<Usage | null> } = {};
-
-  await usageScope.run(scope, () =>
-    streamAnswer(
-      runEnv,
-      question,
-      async (event) => {
-        if (event.type === 'sources') sources = event.sources;
-        else if (event.type === 'delta') text += event.text;
-        else if (event.type === 'done') truncated = event.truncated;
-        else if (event.type === 'error') error = event.message;
-      },
-      new AbortController().signal,
-    ),
+  let usage: Usage | null = null;
+  await streamAnswer(
+    runEnv,
+    question,
+    async (event) => {
+      if (event.type === 'sources') sources = event.sources;
+      else if (event.type === 'delta') text += event.text;
+      else if (event.type === 'done') truncated = event.truncated;
+      else if (event.type === 'error') error = event.message;
+    },
+    new AbortController().signal,
+    (tokens) => { usage = tokens; },
   );
 
-  return Response.json({ excerpts, sources, answer: text, truncated, error, usage: (await scope.usage) ?? null });
+  return Response.json({ excerpts, sources, answer: text, truncated, error, usage });
 }
 
 export default {

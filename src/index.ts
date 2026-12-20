@@ -49,8 +49,8 @@ app.post('/chat', async (c) => {
     return c.json({ error: "We couldn't confirm you're not a bot. Reload the page and try again." }, 403);
   }
 
-  if (!c.env.ANTHROPIC_API_KEY) {
-    console.error('ANTHROPIC_API_KEY is not set');
+  if (!c.env.OPENCODE_GO_API_KEY) {
+    console.error('OPENCODE_GO_API_KEY is not set');
     return c.json({ error: 'The assistant is not set up yet (missing API key).' }, 500);
   }
 

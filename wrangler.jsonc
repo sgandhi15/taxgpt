@@ -30,14 +30,14 @@
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["UsageCounter"] }],
 
   "vars": {
-    "CLAUDE_MODEL": "claude-haiku-5-5",
-    "CLAUDE_EFFORT": "medium",
+    "AI_MODEL": "glm-5.3",
+    "AI_EFFORT": "high",
     "DAILY_QUESTION_LIMIT": "500",
     // Optional bot check. Set this and the TURNSTILE_SECRET_KEY secret to turn it on.
     "TURNSTILE_SITE_KEY": "0x4AAAAAAGPW1N3LLkgJz5BS"
   }
 
   // Secrets (set with `wrangler secret put <NAME>`; locally in .dev.vars):
-  //   ANTHROPIC_API_KEY       required
+  //   OPENCODE_GO_API_KEY     required
   //   TURNSTILE_SECRET_KEY    optional
 }

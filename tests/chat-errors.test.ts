@@ -1,16 +1,16 @@
-import Anthropic from '@anthropic-ai/sdk';
+import OpenAI from 'openai';
 import { describe, expect, it } from 'vitest';
 import { describeError } from '../src/chat';
 
 const apiError = (status: number, message: string) =>
-  Anthropic.APIError.generate(status, { type: 'error', error: { type: 'x', message } }, undefined, new Headers());
+  OpenAI.APIError.generate(status, { error: { message } }, undefined, new Headers());
 
 describe('describeError', () => {
   it('says the budget is used up when the workspace spend limit is reached', () => {
-    const budget = 'TaxGPT has used up its budget for this month. Try again next month.';
+    const budget = 'TaxGPT has reached its AI usage limit. Please try again later.';
     expect(describeError(apiError(400, 'You have reached your specified workspace API usage limits.'))).toBe(budget);
     expect(describeError(apiError(429, 'You have reached your specified workspace API usage limits.'))).toBe(budget);
-    expect(describeError(apiError(400, 'Your credit balance is too low to access the Anthropic API.'))).toBe(budget);
+    expect(describeError(apiError(402, 'Insufficient balance'))).toBe(budget);
   });
 
   it('keeps the usual messages for other errors', () => {

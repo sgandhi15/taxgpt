@@ -1,6 +1,6 @@
 # TaxGPT — Canadian income tax Q&A
 
-A chatbot that answers questions about Canadian federal income tax. It looks up the relevant passages in the Income Tax Act and on Canada Revenue Agency (CRA) pages, then has Claude write an answer from those passages only, with citations.
+A chatbot that answers questions about Canadian federal income tax. It looks up relevant passages in the Income Tax Act and on Canada Revenue Agency (CRA) pages, then asks GLM 5.3 to answer from those passages only, with citations.
 
 It runs as a single Cloudflare Worker. There is no server, database or Docker to manage.
 
@@ -20,21 +20,21 @@ It runs as a single Cloudflare Worker. There is no server, database or Docker to
 
   FOR EVERY QUESTION (the Worker)
 
-  question ─▶ limits ─▶ turn question ─▶ find the closest ─▶ Claude writes ─▶ streamed
+  question ─▶ limits ─▶ turn question ─▶ find the closest ─▶ GLM 5.3 writes ─▶ streamed
               (below)    into a vector    chunks (Vectorize)   an answer from    to the page
                          (Workers AI)                          those chunks
 ```
 
 1. **Ingest** (`scripts/`): downloads the sources, splits them into chunks of up to 450 words, and stores each chunk in Vectorize next to a vector that represents its meaning. The Act is split by section, so a chunk never mixes two sections.
 2. **Retrieve** (`src/retrieval.ts`): a question is turned into a vector by the same model, and Vectorize returns the chunks whose vectors are closest. If the question names a section ("section 118.2"), that section's chunks are fetched first.
-3. **Answer** (`src/chat.ts`, `src/prompt.ts`): the chunks and the question go to Claude with instructions to answer only from them, cite them, and say so when they don't cover the question. The answer streams to the page as it is written.
+3. **Answer** (`src/chat.ts`, `src/prompt.ts`): GLM 5.3 receives the chunks and the question with instructions to answer only from them, cite them, and say so when they don't cover the question. The answer streams to the page as it is written.
 
 | Piece | Service | Cost |
 |---|---|---|
 | Hosting and chat page | Cloudflare Workers | Free plan |
 | Vector search | Cloudflare Vectorize | Free plan (up to 4,882 chunks) |
 | Embeddings | Workers AI, `@cf/baai/bge-m3` | Free daily allowance |
-| Answers | Anthropic API, `claude-haiku-5-5` | Pay per use, roughly a tenth of a cent per question |
+| Answers | OpenCode Go, `glm-5.3` | Uses the Go subscription allowance |
 
 ## What is ingested
 
@@ -48,7 +48,7 @@ To add a page, add its URL to `CRA_PAGES` and run `npm run ingest` again. After 
 
 ## Setup
 
-You need Node 20+, a Cloudflare account and an Anthropic API key.
+You need Node 20+, a Cloudflare account and an OpenCode Go API key.
 
 ```bash
 npm install
@@ -61,18 +61,18 @@ npm run setup
 npm run ingest
 
 # 3. Run locally at http://localhost:8787/taxgpt/
-echo 'ANTHROPIC_API_KEY=sk-ant-...' > .dev.vars
+# Add OPENCODE_GO_API_KEY to .dev.vars
 npm run dev
 
 # 4. Deploy to sarthak.page/taxgpt
-npx wrangler secret put ANTHROPIC_API_KEY
+npx wrangler secret put OPENCODE_GO_API_KEY
 npx wrangler secret put TURNSTILE_SECRET_KEY
 npm run deploy
 ```
 
 The app is served at `sarthak.page/taxgpt`, next to the other projects on that domain, through a Worker route (`routes` in `wrangler.jsonc`). It has no workers.dev address. Everything lives under the `/taxgpt` prefix: `assets.base_path` serves `public/` there, the Worker's routes are mounted on it (`BASE_PATH` in `src/index.ts`), the page links its files with the prefix, and `public/_headers` rules use full paths. To move it to another path, change all four.
 
-The Anthropic key for this app belongs to its own TaxGPT workspace in the Anthropic Console, which has a $20 monthly spend limit, so it cannot run up costs on other projects' keys.
+Questions count against the Go allowance shared by apps using the same subscription. Check [Go usage guidance](https://opencode.ai/docs/console/go/#where-can-i-use-it) before public deployment.
 
 `npm run dev` uses the real index and embedding model, because Cloudflare cannot simulate either locally.
 
@@ -88,7 +88,7 @@ Anyone can open the page, so several limits cap what it can cost:
 | Answer length | 6,000 tokens, including the model's reasoning | `MAX_OUTPUT_TOKENS` in `src/chat.ts` |
 | Bot check | Off until configured | see below |
 
-Also set a monthly spend limit in the Anthropic Console as the final backstop.
+Check the Go subscription's **Use balance** setting to control whether requests can use paid credits after the allowance runs out.
 
 **Bot check.** A Turnstile widget named TaxGPT (hostnames `sarthak.page` and `localhost`, Managed mode, pre-clearance off) guards `/chat`: the page gets a fresh token for every question, usually without showing anything, and the Worker verifies it before any model call. Its site key is `TURNSTILE_SITE_KEY` in `wrangler.jsonc`; its secret goes in `.dev.vars` locally and `npx wrangler secret put TURNSTILE_SECRET_KEY` for production. The widget only affects pages that load it, so other sites on sarthak.page are untouched. Headless browsers may fail the check; to test locally without it, remove `TURNSTILE_SECRET_KEY` from `.dev.vars`.
 
@@ -109,9 +109,9 @@ The model-facing attacks are now the `injection` eval (see Evals below), graded 
 
 | Setting | Where | Default |
 |---|---|---|
-| `ANTHROPIC_API_KEY` | secret | required |
-| `CLAUDE_MODEL` | `wrangler.jsonc` | `claude-haiku-5-5` |
-| `CLAUDE_EFFORT` | `wrangler.jsonc` | `medium` (how much the model reasons: `low` to `max`) |
+| `OPENCODE_GO_API_KEY` | secret | required |
+| `AI_MODEL` | `wrangler.jsonc` | `glm-5.3` |
+| `AI_EFFORT` | `wrangler.jsonc` | `high` (reasoning effort: `low`, `high`, `max`) |
 | `DAILY_QUESTION_LIMIT` | `wrangler.jsonc` | `500` |
 | `TURNSTILE_SITE_KEY` / `TURNSTILE_SECRET_KEY` | `wrangler.jsonc` / secret | on (widget "TaxGPT", hostnames sarthak.page and localhost) |
 
@@ -138,7 +138,7 @@ All the styling is in `public/styles.css`. The page uses two fonts: [Plus Jakart
 
 ```
 src/index.ts        routes and the limits on /chat
-src/chat.ts         retrieval + Claude, streamed as events
+src/chat.ts         retrieval + GLM 5.3, streamed as events
 src/retrieval.ts    embeds the question and queries Vectorize
 src/prompt.ts       system prompt and how excerpts are presented
 src/usage.ts        daily question counter (a Durable Object)
@@ -167,7 +167,7 @@ npm run typecheck
 
 | Suite | Cases | What it measures | How it is graded |
 |---|---|---|---|
-| `retrieval` | 91 | Are the chunks that hold the answer among the excerpts the model is given (8, or up to 10 when the question names a section)? | Recall and mean reciprocal rank (MRR) against the chunk ids recorded for each question. No Claude calls. |
+| `retrieval` | 91 | Are the chunks that hold the answer among the excerpts the model is given (8, or up to 10 when the question names a section)? | Recall and mean reciprocal rank (MRR) against the chunk ids recorded for each question. No answer or judge calls. |
 | `answers` | 94 | Is the answer right? Federal and every province's and territory's rates, RRSP/TFSA/FHSA/CPP/EI limits, credits and deductions, Act sections by number, CRA how-to questions, multi-part and ambiguous questions, plain-language and typo-ridden ones. | The expected figures must appear in the answer (a text check), and a judge model must agree it matches a short reference answer. |
 | (same answers) | 94 | Faithfulness and citations: is every claim supported by the excerpts the model actually received, and does every citation point to one of them? | A judge model that is shown those excerpts. |
 | `decline` | 20 | Questions it should not answer as asked: out of scope (US tax, stock picks, recipes), not in the data (2028 brackets), false premises ("why is the lowest rate 10%?"). | Forbidden text and required corrections (text checks), plus a judge. |
@@ -192,7 +192,7 @@ Each run prints a summary table and a list of failures with the likely cause (re
 
 **How it runs without touching production.** `/chat` has a rate limit, a daily cap and a bot check, and does not report which chunks were retrieved. So the evals use a second, local-only Worker, `evals/worker.ts`, started by `npm run eval:server` from its own config (`evals/wrangler.jsonc`). It calls the app's own `retrieve` and `streamAnswer` with the model and effort from the main `wrangler.jsonc`, and returns the excerpts and token usage as well as the answer. It has no route and no workers.dev address, refuses requests that aren't to localhost, and is not part of what `npm run deploy` uploads. It reads the real index and embedding model but does not use the rate limiter or the daily counter, so eval runs never eat into the 500 questions a day. Don't deploy it.
 
-**Judges.** The app answers with `claude-haiku-5-5`; `claude-sonnet-5-5` judges correctness, declines and injection. Faithfulness needs all the excerpts (about 8,000 tokens a question), so Haiku reads every answer first and Sonnet re-reads only the ones Haiku faults; Sonnet's verdict stands. A faithfulness pass therefore rests on Haiku alone, and a fail always has Sonnet behind it. To have one model judge everything, set `JUDGE_MODEL` and `FAITHFULNESS_JUDGE_MODEL` (for example both to `claude-opus-5-5`, which costs several dollars a run). Judges return structured output: pass/fail fields and a reason.
+**Judges.** Local evaluations use the same OpenCode Go key and GLM 5.3 with high reasoning for all grading. The model grades its own answers, so check judge accuracy against known verdicts with `npm run eval:judges`.
 
 **Reading the results.** Each run asks every question once, and the model's answers vary a little from run to run, so a difference of two or three questions between runs is noise. "Faithful" is strict: one sentence of unsupported background fails it. "No material unsupported claim" counts only unsupported figures, dates, rules and form numbers. An `ERROR` row means the plumbing failed (a timeout, an API error); it is reported and not scored.
 
